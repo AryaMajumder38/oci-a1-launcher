@@ -1,0 +1,11 @@
+#cloud-config
+package_update: true
+package_upgrade: true
+packages: [git, curl, build-essential, htop, tmux, unzip, jq, earlyoom]
+runcmd:
+  - fallocate -l 8G /swapfile && chmod 600 /swapfile && mkswap /swapfile && swapon /swapfile
+  - echo '/swapfile none swap sw 0 0' >> /etc/fstab
+  - sysctl -w vm.swappiness=10 && echo 'vm.swappiness=10' > /etc/sysctl.d/99-swap.conf
+  - curl -fsSL https://tailscale.com/install.sh | sh
+  - timedatectl set-timezone Asia/Kolkata
+  - systemctl enable --now earlyoom

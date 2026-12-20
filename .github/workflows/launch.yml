@@ -1,0 +1,85 @@
+name: launch-a1
+
+on:
+  schedule:
+    - cron: "0 */6 * * *"   # each run loops ~5h50m, so this keeps it going 24/7
+  workflow_dispatch:
+
+concurrency:
+  group: launch-a1
+  cancel-in-progress: false
+
+permissions:
+  actions: write   # lets the job disable this workflow once the VM exists
+
+jobs:
+  launch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    env:
+      SUPPRESS_LABEL_WARNING: "True"
+      PYTHONWARNINGS: ignore
+      AD: "NZJW:AP-MUMBAI-1-AD-1"
+      IMAGE: ocid1.image.oc1.ap-mumbai-1.aaaaaaaa4wv53p47vrsow7vrhafathhcqlb6lczy2glefrf3b75jdirvpvrq  # Ubuntu 24.04 Minimal aarch64
+      SHAPE: VM.Standard.A1.Flex
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install OCI CLI
+        run: pip install --quiet oci-cli
+
+      - name: Write OCI config
+        env:
+          OCI_KEY: ${{ secrets.OCI_KEY }}
+        run: |
+          mkdir -p ~/.oci
+          printf '%s\n' "$OCI_KEY" > ~/.oci/key.pem
+          chmod 600 ~/.oci/key.pem
+          cat > ~/.oci/config <<CFG
+          [DEFAULT]
+          user=${{ secrets.OCI_USER }}
+          fingerprint=${{ secrets.OCI_FINGERPRINT }}
+          tenancy=${{ secrets.OCI_TENANCY }}
+          region=ap-mumbai-1
+          key_file=~/.oci/key.pem
+          CFG
+          chmod 600 ~/.oci/config
+          printf '%s\n' "${{ secrets.SSH_PUBKEY }}" > key.pub
+
+      - name: Retry launch until capacity is available
+        env:
+          T: ${{ secrets.OCI_TENANCY }}
+          SUB: ${{ secrets.OCI_SUBNET }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          exists() {
+            oci compute instance list -c "$T" --display-name agents-box \
+              --query 'length(data[?"lifecycle-state"!=`TERMINATED` && "lifecycle-state"!=`TERMINATING`])' \
+              --raw-output 2>/dev/null
+          }
+          end=$(( $(date +%s) + 340*60 ))
+          i=0
+          while [ "$(date +%s)" -lt "$end" ]; do
+            i=$((i+1))
+            if [ "$(exists)" != "0" ] && [ -n "$(exists)" ]; then
+              echo "agents-box already exists - disabling workflow"
+              gh workflow disable launch-a1 -R "$GITHUB_REPOSITORY" || true
+              exit 0
+            fi
+            out=$(oci compute instance launch -c "$T" --availability-domain "$AD" \
+              --shape "$SHAPE" --shape-config '{"ocpus":2,"memoryInGBs":12}' \
+              --image-id "$IMAGE" --boot-volume-size-in-gbs 200 \
+              --subnet-id "$SUB" --assign-public-ip true \
+              --display-name agents-box --hostname-label agents-box \
+              --ssh-authorized-keys-file key.pub --user-data-file cloud-init.yaml \
+              --no-retry 2>&1)
+            if echo "$out" | grep -q '"lifecycle-state"'; then
+              echo "attempt $i: LAUNCHED"
+              echo "$out" | grep -E '"id": "ocid1.instance|"lifecycle-state"'
+              gh workflow disable launch-a1 -R "$GITHUB_REPOSITORY" || true
+              exit 0
+            fi
+            echo "attempt $i $(date -u +%H:%M): $(echo "$out" | grep -o '"message": "[^"]*"' | head -1)"
+            sleep 180
+          done
+          echo "run window over; next scheduled run continues"
