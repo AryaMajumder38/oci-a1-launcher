@@ -52,6 +52,8 @@ jobs:
           SUB: ${{ secrets.OCI_SUBNET }}
           GH_TOKEN: ${{ github.token }}
         run: |
+          set +e
+          oci iam region-subscription list --tenancy-id "$T" --query 'data[0]."region-name"' --raw-output || { echo "OCI auth failed"; exit 1; }
           exists() {
             oci compute instance list -c "$T" --display-name agents-box \
               --query 'length(data[?"lifecycle-state"!=`TERMINATED` && "lifecycle-state"!=`TERMINATING`])' \
@@ -72,7 +74,7 @@ jobs:
               --subnet-id "$SUB" --assign-public-ip true \
               --display-name agents-box --hostname-label agents-box \
               --ssh-authorized-keys-file key.pub --user-data-file cloud-init.yaml \
-              --no-retry 2>&1)
+              --no-retry 2>&1 || true)
             if echo "$out" | grep -q '"lifecycle-state"'; then
               echo "attempt $i: LAUNCHED"
               echo "$out" | grep -E '"id": "ocid1.instance|"lifecycle-state"'
